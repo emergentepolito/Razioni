@@ -938,7 +938,7 @@ details summary::-webkit-details-marker { display:none; }
   <!-- GIACENZA VASCHE (da ANALISI_VASCHE) -->
   <div class="card">
     <div class="card-title">Giacenza vasche — insilato prodotto in azienda</div>
-    <p style="font-size:12px;color:var(--text2);margin-bottom:14px;padding:8px 12px;background:var(--surface2);border-radius:var(--radius);border-left:3px solid var(--accent)"><strong>📌 Come funziona</strong> — I dati vengono letti dal file <strong>ANALISI_VASCHE</strong> (fogli RIEPILOGO VASCHE e DATI RACCOLTO). Per ogni vasca: <strong>quintali conferiti − consumo delle razioni dalla data di apertura = giacenza reale</strong>. Il consumo di insilato mais e primaverile viene calcolato dalle razioni giorno per giorno. Carica insieme il file Razioni e il file Vasche (Ctrl+clic) per il calcolo completo.</p>
+    <p style="font-size:12px;color:var(--text2);margin-bottom:14px;padding:8px 12px;background:var(--surface2);border-radius:var(--radius);border-left:3px solid var(--accent)"><strong>📌 Come funziona</strong> — Qui vedi i <strong>quintali come li hai inseriti</strong> nel file, senza ipotesi di scarto. Per stimare perdite e arrotondamenti usa la sezione <strong>Previsione vasche</strong>. I dati vengono letti dal file <strong>ANALISI_VASCHE</strong> (fogli RIEPILOGO VASCHE e DATI RACCOLTO). Per ogni vasca: <strong>quintali conferiti − consumo delle razioni dalla data di apertura = giacenza reale</strong>. Il consumo di insilato mais e primaverile viene calcolato dalle razioni giorno per giorno. Carica insieme il file Razioni e il file Vasche (Ctrl+clic) per il calcolo completo.</p>
     <div id="giacenza-vasche-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px;margin-top:4px">
       <div class="empty" style="grid-column:1/-1"><span class="e-icon">🏗️</span><p>Nessun dato vasche.<br>Carica il file ANALISI_VASCHE per vedere le giacenze.</p></div>
     </div>
@@ -2833,7 +2833,9 @@ function calcolaPrevisione() {
             '<div style="font-size:13px;color:var(--text2);margin-top:2px">≈ '+(r.giorni/30.4).toFixed(1)+' mesi · finisce il <strong>'+fine+'</strong></div>'
           : '<div style="font-size:14px;color:var(--text3)">Nessun gruppo consuma questo prodotto</div>') +
         '<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);font-size:12px;color:var(--text2)">' +
-          'Disponibili <strong>'+Math.round(r.netto).toLocaleString('it-IT')+' q</strong> · consumo <strong>'+r.qGiorno.toFixed(1)+' q/giorno</strong>' +
+          'Nel file <strong>'+Math.round(r.q).toLocaleString('it-IT')+' q</strong>' +
+          (perdita>0 ? ' − '+(perdita*100).toFixed(0)+'% = <strong>'+Math.round(r.netto).toLocaleString('it-IT')+' q utili</strong>' : '') +
+          '<br>Consumo <strong>'+r.qGiorno.toFixed(1)+' q/giorno</strong>' +
           (arrot>0 ? '<br><span style="font-size:11px;color:var(--text3)">razione '+r.qTeorico.toFixed(1)+' q + '+(arrot*100).toFixed(0)+'% arrotondamento</span>' : '') +
         '</div>' +
       '</div>';
@@ -3350,8 +3352,8 @@ function renderGiacenzaVasche() {
     return;
   }
   const oggi = oggiSerial();
-  const PERD = 0.07;    // buttato all'apertura
-  const ARROT = 0.10;   // carro caricato per qualche capo in più
+  // Qui mostriamo i dati come sono nel file, senza ipotesi di scarto:
+  // perdite e arrotondamenti si applicano solo nella sezione Previsione.
 
   grid.innerHTML = vasche.map((v, idx) => {
     const numV = Number(v.Vasca);
@@ -3368,16 +3370,10 @@ function renderGiacenzaVasche() {
     // Una riga per ogni prodotto: NON si sommano fra loro
     const righe = scorte.map(s => {
       const col = s.origine === 'MAIS' ? '#E6A23C' : '#5BA85B';
-      const consB = consumoGiornaliero(s.ingrediente, [s.azienda]);
-      const cons = { qGiorno: consB.qGiorno*(1+ARROT) };
-      const netto = s.q*(1-PERD);
-      let residuo = netto, gg = null, etichetta = '';
-      if (aperta) {
-        residuo = Math.max(0, netto - (oggi-dataAp)*cons.qGiorno);
-        etichetta = 'restano';
-      } else {
-        etichetta = 'utili';
-      }
+      const cons = consumoGiornaliero(s.ingrediente, [s.azienda]);
+      const netto = s.q;   // quantità conferita, come da ANALISI_VASCHE
+      let residuo = netto, gg = null;
+      if (aperta) residuo = Math.max(0, netto - (oggi-dataAp)*cons.qGiorno);
       if (cons.qGiorno > 0) gg = residuo/cons.qGiorno;
       const pct = netto > 0 ? residuo/netto*100 : 0;
       const colBarra = pct > 40 ? 'var(--green)' : pct > 15 ? 'var(--amber)' : 'var(--red)';
@@ -3391,10 +3387,23 @@ function renderGiacenzaVasche() {
           '<div style="height:100%;width:'+pct.toFixed(0)+'%;background:'+colBarra+'"></div></div>' : '<div style="height:4px"></div>') +
         '<div style="font-size:11px;color:var(--text2)">' +
           (cons.qGiorno > 0
-            ? cons.qGiorno.toFixed(1)+' q/giorno · <strong>'+Math.round(gg)+' giorni</strong>' +
-              (aperta ? ' · finisce il '+fmtDate(oggi+Math.round(gg)) : '')
+            ? (aperta
+                ? 'conferiti '+Math.round(s.q).toLocaleString('it-IT')+' q · consumo '+cons.qGiorno.toFixed(1)+' q/giorno · <strong>'+Math.round(gg)+' giorni</strong> · finisce il '+fmtDate(oggi+Math.round(gg))
+                : 'consumo '+cons.qGiorno.toFixed(1)+' q/giorno · <strong>'+Math.round(gg)+' giorni</strong> una volta aperta')
             : 'nessun gruppo lo consuma') +
         '</div>' +
+        // Seconda lettura, con le perdite tipiche: utile per non farsi trovare impreparati
+        (cons.qGiorno > 0 ? (function(){
+          const P = 0.07, A = 0.10;   // scarto all'apertura, arrotondamento del carro
+          const consA = cons.qGiorno*(1+A);
+          let resA = s.q*(1-P);
+          if (aperta) resA = Math.max(0, resA - (oggi-dataAp)*consA);
+          const ggA = resA/consA;
+          return '<div style="font-size:11px;color:var(--amber);margin-top:4px;padding:5px 8px;background:var(--amber-bg);border-radius:5px">' +
+            'Con lo scarto (−'+(P*100).toFixed(0)+'% apertura, +'+(A*100).toFixed(0)+'% arrotondamento): <strong>'+Math.round(ggA)+' giorni</strong>' +
+            (aperta ? ', finisce il '+fmtDate(oggi+Math.round(ggA)) : ' una volta aperta') +
+          '</div>';
+        })() : '') +
       '</div>';
     }).join('');
 
