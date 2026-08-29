@@ -320,6 +320,8 @@ details summary::-webkit-details-marker { display:none; }
       </div>
     </div>
 
+    <div id="home-senza-prezzo" style="display:none"></div>
+
     <!-- BLOCCO 2: riepilogo per azienda (report pulito) -->
     <div class="card">
       <div class="card-title">Riepilogo per azienda</div>
@@ -1147,6 +1149,22 @@ function prodottoPerLattazione(lattazione, ingrediente) {
   return '';
 }
 // Mappa nomi ingredienti per compatibilità tra RAZIONI e PREZZI_SCRIPT
+// Prezzi di mercato di riferimento (€/kg), usati SOLO quando l'ingrediente
+// non ha un prezzo nel foglio PREZZI. Valori indicativi Campania 2026:
+// fieno 10-16 €/q secondo il taglio, paglia più economica.
+// Modificabili dalla sezione Panoramica.
+// Prezzi ricavati dal file Paglia_e_fieno (kg netti pesati alla bilancia):
+// fieno 0,070-0,082 €/kg, paglia 0,055 €/kg, medica 0,26 €/kg.
+// Sono i prezzi realmente pagati, non stime di mercato.
+let PREZZI_MERCATO = {
+  'Fieno': 0.0818,        // AZ. Ciriaco La Rocca, 11/06/2026
+  'Fieno Misto': 0.0818,
+  'Fieno Medica': 0.26,   // Forte, luglio 2026
+  'Paglia/Fieno': 0.055,  // Cetta Michele, 30/03/2026
+  'Lievito': 0,
+  'Farina': 0.28
+};
+
 const INGREDIENTE_ALIAS = {
   'insilato di mais': 'Insilato mais',
   'insilato mais': 'Insilato mais',
@@ -1215,7 +1233,18 @@ function getPrezzo(ing, prodotto, dataNum, azienda) {
     .sort((a, b) => b.dataNum - a.dataNum);
   if (man.length) return man[0].prezzo;
 
-  // Nessun dato disponibile: restituisce 0 (nessun prezzo inventato)
+  // Nessuna fattura per questo ingrediente: usiamo il prezzo di mercato di
+  // riferimento, così il costo non risulta zero. Viene sempre segnalato.
+  const nomePulito = normalizzaIngNome(ing);
+  for (const k in PREZZI_MERCATO) {
+    if (k.toLowerCase() === nomePulito.toLowerCase() || k.toLowerCase() === String(ing).trim().toLowerCase()) {
+      if (PREZZI_MERCATO[k] > 0) {
+        if (!window._ingStimati) window._ingStimati = {};
+        window._ingStimati[k] = PREZZI_MERCATO[k];
+        return PREZZI_MERCATO[k];
+      }
+    }
+  }
   return 0;
 }
 
@@ -1594,35 +1623,36 @@ function renderHome() {
 
   // Totale capi = somma dell'ultima rilevazione valida di ogni azienda+gruppo
   let totAn = 0;
-  aziende.forEach(az => gruppiPerAzienda(az).forEach(gr => { totAn += ultimiCapi(az, gr).capi; }));
+  aziende.forEach(az => unitaConsumo(az).forEach(u => { totAn += u.capi; }));
 
   // Calcola spesa giornaliera per azienda e la ripartizione ingredienti
   const spesaPerAzienda = {};
   const spesaIng = {};
   let spesaTot = 0;
+  window._ingStimati = window._ingStimati || {};   // ingredienti valorizzati a prezzo di mercato
 
   aziende.forEach(az => {
     let spesaAz = 0;
     const capiAz = {};
-    gruppiPerAzienda(az).forEach(gr => {
-      // Registra sempre i capi del gruppo (anche se non ha una razione)
-      const info = ultimiCapi(az, gr);
-      const capi = info.capi;
-      capiAz[gr] = capi;
+    // unitaConsumo comprende i gruppi normali e quelli in colonne a parte
+    // (per esempio i capi munti una volta sola, che seguono la razione dell'Asciutta)
+    unitaConsumo(az).forEach(u => {
+      const capi = u.capi;
+      capiAz[u.etichetta] = capi;
       if (!capi) return;
-      // La spesa si calcola solo se c'è una razione per questo gruppo
-      const razAG = razioni.filter(r => (r['Azienda']||'').trim()===az && (r['Lattazione']||'').trim()===gr)
-        .sort((a,b) => Number(b['Data']||0) - Number(a['Data']||0));
-      if (!razAG.length) return; // capi mostrati, ma niente spesa senza razione
-      const r = razAG[0];
+      // Una sola funzione decide qual è la razione in uso, così Panoramica e
+      // sezione Costi non possono mai discordare (utile se ci sono razioni
+      // con la stessa data: si sceglie sempre l'ultima inserita).
+      const r = razioneDi(az, u.grRazione);
+      if (!r) return; // capi mostrati, ma niente spesa senza razione
+      const dn = Number(r['Data']);
+      spesaAz += costoRazione(r, dn) * capi;
       INGREDIENTI.forEach(ing => {
         const kg = leggiKg(r, ing);
         if (!kg) return;
-        const prod = prodottoPerLattazione(gr, ing);
-        const p = getPrezzo(ing, prod, Number(r['Data']), az);
-        const costo = kg * p * capi;
-        spesaAz += costo;
-        spesaIng[ing] = (spesaIng[ing]||0) + costo;
+        const prod = prodottoPerLattazione(u.grRazione, ing);
+        const p = getPrezzo(ing, prod, dn, az);
+        if (p > 0) spesaIng[ing] = (spesaIng[ing]||0) + kg * p * capi;
       });
     });
     spesaPerAzienda[az] = { spesa: spesaAz, capi: capiAz, totCapi: Object.values(capiAz).reduce((a,b)=>a+b,0) };
@@ -1670,6 +1700,80 @@ function renderHome() {
     capiTotGruppo[g] = tot;
   });
   renderAlerts(capiTotGruppo);
+
+  // Pannello dei prezzi stimati: quali ingredienti non hanno fattura
+  const stimati = Object.entries(window._ingStimati||{});
+  const boxSenza = document.getElementById('home-senza-prezzo');
+  if (boxSenza) {
+    if (stimati.length) {
+      boxSenza.style.display = 'block';
+      boxSenza.innerHTML =
+        '<div style="border:1px solid var(--border);border-left:4px solid var(--amber);border-radius:var(--radius);padding:14px 16px;background:var(--amber-bg)">' +
+          '<div style="font-size:13px;font-weight:700;margin-bottom:6px">Prezzi stimati a mercato</div>' +
+          '<div style="font-size:12px;color:var(--text2);margin-bottom:10px">' +
+            'Questi ingredienti non sono nel foglio PREZZI. Uso i prezzi che hai davvero pagato, ' +
+            'ricavati dal file <strong>Paglia e fieno</strong> sui chili netti pesati: ' +
+            'fieno 7,0-8,2 €/quintale, paglia 5,5 €/quintale, medica 26 €/quintale. ' +
+            'Puoi correggerli qui: il calcolo si aggiorna subito.' +
+          '</div>' +
+          '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end">' +
+          stimati.map(([k,v]) =>
+            '<div><label style="font-size:11px;color:var(--text2);display:block">'+k+' (€/kg)</label>' +
+            '<input type="number" step="0.01" value="'+v+'" data-ing="'+k+'" ' +
+            'onchange="aggiornaPrezzoMercato(this)" ' +
+            'style="width:100px;padding:6px 9px;border:1px solid var(--border);border-radius:6px"></div>').join('') +
+          '</div>' +
+          (function(){
+            const info = prezzoPagliaRotoballa();
+            if (!info) return '';
+            return '<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(0,0,0,.08);font-size:12px;color:var(--text2)">' +
+              '<strong>Usa il tuo prezzo vero della paglia.</strong> Nel foglio PREZZI la paglia è a rotoballa: ' +
+              '<strong>€'+info.prezzo.toFixed(2)+' a balla</strong> ('+info.fornitore+', '+fmtDate(info.data)+'). ' +
+              'Scrivi quanto pesa una balla e calcolo il prezzo al chilo:' +
+              '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
+                '<input type="number" step="10" placeholder="es. 300" onchange="convertiRotoballa(this)" ' +
+                'style="width:110px;padding:6px 9px;border:1px solid var(--border);border-radius:6px">' +
+                '<span style="font-size:11px">kg per rotoballa</span>' +
+              '</div></div>';
+          })() +
+        '</div>';
+    } else {
+      boxSenza.style.display = 'none';
+    }
+  }
+}
+
+// Ultimo prezzo della paglia a rotoballa, così com'è nel foglio PREZZI
+function prezzoPagliaRotoballa() {
+  const righe = allPrezzi()
+    .filter(r => String(r['Ingrediente']||'').trim().toLowerCase() === 'paglia')
+    .sort((a,b) => Number(b['Data fattura']||0) - Number(a['Data fattura']||0));
+  if (!righe.length) return null;
+  const r = righe[0];
+  const pr = parseFloat(r['Prezzo acquisto']||0) || parseFloat(r['Prezzo eur al kg']||0);
+  return pr > 0 ? { prezzo: pr, data: Number(r['Data fattura']), fornitore: String(r['Fornitore']||'').trim() } : null;
+}
+
+// Dal peso della rotoballa ricava il prezzo al chilo e lo applica
+function convertiRotoballa(input) {
+  const peso = parseFloat(input.value);
+  const info = prezzoPagliaRotoballa();
+  if (!peso || peso <= 0 || !info) return;
+  PREZZI_MERCATO['Paglia/Fieno'] = info.prezzo / peso;
+  window._ingStimati = {};
+  initAll();
+}
+
+// Cambia un prezzo di riferimento e ricalcola tutto
+function aggiornaPrezzoMercato(input) {
+  const ing = input.dataset.ing;
+  const v = parseFloat(input.value);
+  if (ing && !isNaN(v)) {
+    PREZZI_MERCATO[ing] = v;
+    window._ingStimati = {};
+    initAll();
+  }
+
 }
 
 // Grafico a ciambella + barre per la ripartizione spesa ingredienti
@@ -2501,6 +2605,31 @@ const ORIGINE_INGREDIENTE = {
 // Tutti i calcoli delle vasche passano di qui, così sono coerenti ovunque.
 
 // Ultima razione registrata per azienda+gruppo (o quella a una data scelta)
+// Gruppi che stanno in una colonna a parte del foglio ANIMALI e non hanno una
+// razione propria: qui si dice quale razione seguono.
+// I capi munti una volta sola seguono la razione dell'Asciutta.
+const GRUPPI_EXTRA = [
+  { colonna: 'Munte 1 volta COD. 1', etichetta: 'Munte 1 volta', razione: 'Asciutta' }
+];
+
+// Capi di un gruppo extra (ultima rilevazione con valore)
+function capiExtra(az, colonna) {
+  const rr = allAnimali()
+    .filter(a => (a['Azienda']||'').trim()===az && (Number(a[colonna])||0) > 0)
+    .sort((a,b) => Number(b['Data']||0) - Number(a['Data']||0));
+  return rr.length ? Number(rr[0][colonna]) : 0;
+}
+
+// Tutte le "bocche da sfamare" di un'azienda: i gruppi normali più quelli extra
+function unitaConsumo(az) {
+  const out = gruppiPerAzienda(az).map(gr => ({ etichetta: gr, grRazione: gr, capi: capiDi(az, gr) }));
+  GRUPPI_EXTRA.forEach(g => {
+    const n = capiExtra(az, g.colonna);
+    if (n > 0) out.push({ etichetta: g.etichetta, grRazione: g.razione, capi: n, extra: true });
+  });
+  return out.filter(u => u.capi > 0);
+}
+
 function razioneDi(az, gr, dataNum) {
   const rr = allRazioni()
     .filter(r => (r['Azienda']||'').trim()===az && (r['Lattazione']||'').trim()===gr)
@@ -2545,19 +2674,19 @@ function consumoGiornaliero(ing, aziende, scelte) {
   const dett = [];
   let totKg = 0;
   aziende.forEach(az => {
-    gruppiPerAzienda(az).forEach(gr => {
-      const chiave = az + '|' + gr;
+    unitaConsumo(az).forEach(u => {
+      const chiave = az + '|' + u.etichetta;
       const s = scelte[chiave] || {};
-      const raz = razioneDi(az, gr, s.dataRazione);
+      const raz = razioneDi(az, u.grRazione, s.dataRazione);
       const kgCapo = (s.kg !== undefined && s.kg !== null && s.kg !== '')
         ? Number(s.kg)
         : (raz ? leggiKg(raz, ing) : 0);
       const capi = (s.capi !== undefined && s.capi !== null && s.capi !== '')
-        ? Number(s.capi) : capiDi(az, gr);
+        ? Number(s.capi) : u.capi;
       if (!kgCapo || !capi) return;
       const kg = kgCapo * capi;
       totKg += kg;
-      dett.push({ az, gr, kgCapo, capi, kg,
+      dett.push({ az, gr: u.etichetta, kgCapo, capi, kg,
                   dataRazione: raz ? Number(raz['Data']) : null });
     });
   });
